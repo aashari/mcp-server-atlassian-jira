@@ -411,6 +411,21 @@ Debug logs are written to `~/.mcp/data/mcp-server-atlassian-jira.<session-id>.lo
 
 **Check raw API responses:** When responses are truncated, the full raw response is saved to `/tmp/mcp/mcp-server-atlassian-jira/<timestamp>-<random>.txt` with request/response details.
 
+## HTTP Mode
+
+STDIO is the default and needs nothing from this section. `TRANSPORT_MODE=http` serves MCP at `http://localhost:3000/mcp` (`PORT` changes the port).
+
+HTTP mode serves this machine only. The server uses your own credentials, so it listens on `127.0.0.1` and refuses requests from web pages and unknown host names.
+
+To let other machines in, set both:
+
+| Variable | Meaning |
+| --- | --- |
+| `MCP_HTTP_HOST` | Address to listen on, for example `0.0.0.0` (also needed inside a container) |
+| `MCP_HTTP_TOKEN` | A long random secret, at least 16 characters. Clients send `Authorization: Bearer <token>`. Without it the server does not start on such an address. |
+
+Behind a reverse proxy on the same machine, `MCP_HTTP_TOKEN` alone is enough. Use HTTPS on any network you do not control.
+
 ## Migration from v2.x
 
 Version 3.0 replaces 8+ specific tools with 5 generic HTTP method tools. If you're upgrading from v2.x:

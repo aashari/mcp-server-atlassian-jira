@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import type { Server } from 'node:http';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Logger } from './utils/logger.util.js';
 import { config } from './utils/config.util.js';
 import { VERSION, PACKAGE_NAME } from './utils/constants.util.js';
 import { runCli } from './cli/index.js';
-import type { Request, Response } from 'express';
-import express from 'express';
-import cors from 'cors';
+import {
+	createHttpApp,
+	listen,
+	resolveHttpOptions,
+} from './utils/http.util.js';
 
 // Import tools
 import atlassianApiTools from './tools/atlassian.api.tool.js';
@@ -20,10 +22,18 @@ const indexLogger = Logger.forContext('index.ts');
 indexLogger.debug('Jira MCP server module loaded');
 
 let serverInstance: McpServer | null = null;
-let transportInstance:
-	| StreamableHTTPServerTransport
-	| StdioServerTransport
-	| null = null;
+let transportInstance: StdioServerTransport | null = null;
+let httpServerInstance: Server | null = null;
+
+/** A server with every tool registered. HTTP mode makes one per request. */
+function createMcpServer(): McpServer {
+	const server = new McpServer({
+		name: PACKAGE_NAME,
+		version: VERSION,
+	});
+	atlassianApiTools.registerTools(server);
+	return server;
+}
 
 /**
  * Start the MCP server with the specified transport mode
@@ -55,14 +65,7 @@ export async function startServer(
 	serverLogger.debug(`Config DEBUG value: ${config.get('DEBUG')}`);
 
 	serverLogger.info(`Initializing Jira MCP server v${VERSION}`);
-	serverInstance = new McpServer({
-		name: PACKAGE_NAME,
-		version: VERSION,
-	});
-
-	// Register tools
-	serverLogger.info('Registering MCP tools...');
-	atlassianApiTools.registerTools(serverInstance);
+	serverInstance = createMcpServer();
 	serverLogger.info('All tools registered successfully');
 
 	if (mode === 'stdio') {
@@ -84,56 +87,17 @@ export async function startServer(
 			process.exit(1);
 		}
 	} else {
-		// HTTP Transport with Express
-		serverLogger.info(
-			'Using Streamable HTTP transport for MCP communication',
+		// Local only, unless it is opened on purpose with a token
+		const options = resolveHttpOptions();
+		const app = createHttpApp(
+			options,
+			createMcpServer,
+			`Jira MCP Server v${VERSION} is running`,
 		);
-
-		const app = express();
-		app.use(cors());
-		app.use(express.json());
-
-		const mcpEndpoint = '/mcp';
-		serverLogger.debug(`MCP endpoint: ${mcpEndpoint}`);
-
-		// Create transport instance
-		const transport = new StreamableHTTPServerTransport({
-			sessionIdGenerator: undefined,
-		});
-
-		// Connect server to transport
-		await serverInstance.connect(transport);
-		transportInstance = transport;
-
-		// Handle all MCP requests
-		app.all(mcpEndpoint, (req: Request, res: Response) => {
-			transport
-				.handleRequest(req, res, req.body)
-				.catch((err: unknown) => {
-					serverLogger.error('Error in transport.handleRequest', err);
-					if (!res.headersSent) {
-						res.status(500).json({
-							error: 'Internal Server Error',
-						});
-					}
-				});
-		});
-
-		// Health check endpoint
-		app.get('/', (_req: Request, res: Response) => {
-			res.send(`Jira MCP Server v${VERSION} is running`);
-		});
-
-		// Start HTTP server
-		const PORT = Number(process.env.PORT ?? 3000);
-		await new Promise<void>((resolve) => {
-			app.listen(PORT, () => {
-				serverLogger.info(
-					`HTTP transport listening on http://localhost:${PORT}${mcpEndpoint}`,
-				);
-				resolve();
-			});
-		});
+		httpServerInstance = await listen(app, options);
+		serverLogger.info(
+			`HTTP transport listening on ${options.host} port ${options.port}, endpoint /mcp, ${options.token ? 'token required' : 'this machine only'}`,
+		);
 
 		setupGracefulShutdown();
 		return serverInstance;
@@ -187,6 +151,9 @@ function setupGracefulShutdown() {
 	const shutdown = async () => {
 		try {
 			shutdownLogger.info('Shutting down gracefully...');
+
+			httpServerInstance?.closeAllConnections();
+			httpServerInstance?.close();
 
 			if (
 				transportInstance &&
